@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func sum(b []byte) string {
@@ -21,7 +22,9 @@ func mapGetter(m map[string]string) Getter {
 	return func(u string) (io.ReadCloser, error) {
 		v, ok := m[u]
 		if !ok {
-			return nil, errors.New(u + ": not found")
+			// a non-nil body next to the error: a caller that ignored the
+			// error would read an empty archive, not crash
+			return io.NopCloser(strings.NewReader("")), errors.New(u + ": not found")
 		}
 		return io.NopCloser(strings.NewReader(v)), nil
 	}
@@ -80,6 +83,16 @@ func TestFetchNamesEveryFailure(t *testing.T) {
 	_, err := Fetch(mapGetter(m), []string{"https://a/x", "https://b/x"}, sum([]byte("hello")), 10)
 	if err == nil || !strings.Contains(err.Error(), "https://a/x") || !strings.Contains(err.Error(), "https://b/x") {
 		t.Fatalf("both mirrors should be named: %v", err)
+	}
+}
+
+// A getter that fails but still hands back matching bytes must not be trusted.
+func TestFetchGetterErrorWins(t *testing.T) {
+	get := func(string) (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader("hello")), errors.New("late failure")
+	}
+	if got, err := Fetch(get, []string{"https://a/x"}, sum([]byte("hello")), 10); err == nil || got != nil {
+		t.Fatalf("got %q, %v", got, err)
 	}
 }
 
@@ -142,6 +155,7 @@ func TestHTTPGetter(t *testing.T) {
 	// the redirect policy is the one HTTPGetter installs
 	c := srv.Client()
 	c.CheckRedirect = HTTPGetterRedirectPolicy()
+	c.Timeout = 3 * time.Second // a missing hop limit must fail, not hang
 	if _, err := httpGetter(c)(srv.URL + "/loop"); err == nil || !strings.Contains(err.Error(), "redirects") {
 		t.Fatalf("loop: %v", err)
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -85,8 +86,8 @@ func TestLoadList(t *testing.T) {
 	if _, err := LoadList(p); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadList(p + ".missing"); err == nil {
-		t.Fatal("a missing file was read")
+	if _, err := LoadList(p + ".missing"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a missing file must report ErrNotExist, got %v", err)
 	}
 }
 
