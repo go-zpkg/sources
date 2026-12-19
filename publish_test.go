@@ -133,6 +133,12 @@ func TestPublishIsIdempotent(t *testing.T) {
 
 func TestPublishRefusesWithoutKey(t *testing.T) {
 	fr, c := newClient(t)
+	// a panic must fail an assertion, not crash the binary
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("Publish without a key panicked: %v", r)
+		}
+	}()
 	if _, err := Publish(c, nil, testFetched("x", "y")); !errors.Is(err, ErrNoKey) {
 		t.Fatalf("got %v", err)
 	}
@@ -169,6 +175,7 @@ func TestPublishRefusesAChangedURLPin(t *testing.T) {
 type failingRegistry struct {
 	Registry
 	pinErr, pushErr, referErr error
+	artifactErr               error
 	has                       bool
 	referrers                 int
 }
@@ -178,7 +185,7 @@ func (r failingRegistry) PushSource(string, []byte, string) (ocispec.Descriptor,
 	return ocispec.Descriptor{}, r.pushErr
 }
 func (r failingRegistry) PushWithReferrers(string, string, string, string, []byte, string, []artifact.Referrer) (ocispec.Descriptor, error) {
-	return ocispec.Descriptor{}, nil
+	return ocispec.Descriptor{}, r.artifactErr
 }
 func (r failingRegistry) HasSource(string, string) (bool, error) { return r.has, nil }
 func (r failingRegistry) Referrers(string, ocispec.Descriptor) ([]ocispec.Descriptor, error) {
@@ -196,6 +203,7 @@ func TestPublishNamesEachFailure(t *testing.T) {
 	}{
 		{"pin unreadable", func(r *failingRegistry) { r.pinErr = boom }, "reading the URL pin"},
 		{"push source", func(r *failingRegistry) { r.pushErr = boom }, "push source"},
+		{"push artifact", func(r *failingRegistry) { r.artifactErr = boom }, "push artifact"},
 		{"source missing after push", func(r *failingRegistry) { r.has = false }, "not readable after the push"},
 		{"referrers unreadable", func(r *failingRegistry) { r.referErr = boom }, "listing referrers"},
 		{"referrers missing", func(r *failingRegistry) { r.referrers = 1 }, "1 referrers after the push"},
@@ -209,6 +217,18 @@ func TestPublishNamesEachFailure(t *testing.T) {
 	}
 	if _, err := Publish(ok, kp, testFetched("x", "y")); err != nil {
 		t.Fatalf("the all-good fake must publish: %v", err)
+	}
+}
+
+func TestPublishNamesAPayloadFailure(t *testing.T) {
+	kp, _ := sign.Generate()
+	boom := errors.New("boom")
+	old := signingPayload
+	signingPayload = func(string, string) ([]byte, error) { return nil, boom }
+	defer func() { signingPayload = old }()
+	r := failingRegistry{pinErr: artifact.ErrSourceAbsent, has: true, referrers: 2}
+	if _, err := Publish(r, kp, testFetched("x", "y")); err == nil || !errors.Is(err, boom) || !strings.Contains(err.Error(), "signing payload") {
+		t.Errorf("got %v, want the payload failure named", err)
 	}
 }
 

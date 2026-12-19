@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -28,13 +29,20 @@ func writeList(t *testing.T, archive, sig string) (path string, get Getter) {
 	return p, mapGetter(map[string]string{s.URL: archive, s.SigURL: sig})
 }
 
-func run(args ...string) (string, error) {
+// run executes the CLI. A panic is turned into an error that names it, so a
+// missing guard fails an assertion instead of crashing the binary.
+func run(args ...string) (_ string, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("PANIC: %v", r)
+		}
+	}()
 	cmd := RootCmd()
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(io.Discard)
 	cmd.SetArgs(args)
-	err := cmd.Execute()
+	err = cmd.Execute()
 	return out.String(), err
 }
 
@@ -57,8 +65,8 @@ func TestCheckCommand(t *testing.T) {
 	// a list entry whose bytes moved upstream is refused
 	p2, _ := writeList(t, "arch", "sig")
 	withSeams(t, mapGetter(map[string]string{}), nil, nil)
-	if _, err := run("check", "--list", p2); err == nil {
-		t.Fatal("an unreachable source passed the check")
+	if _, err := run("check", "--list", p2); err == nil || strings.Contains(err.Error(), "PANIC") || !strings.Contains(err.Error(), "archive:") {
+		t.Fatalf("an unreachable source: %v", err)
 	}
 	if _, err := run("check", "--list", p2+".missing"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing list: %v", err)
@@ -110,8 +118,8 @@ func TestPublishCommandStopsOnErrors(t *testing.T) {
 		t.Fatalf("list: %v", err)
 	}
 	withSeams(t, mapGetter(map[string]string{}), failingRegistry{}, key)
-	if _, err := run("publish", "--list", p); err == nil {
-		t.Fatal("unfetchable source was published")
+	if _, err := run("publish", "--list", p); err == nil || strings.Contains(err.Error(), "PANIC") || !strings.Contains(err.Error(), "archive:") {
+		t.Fatalf("unfetchable source: %v", err)
 	}
 	withSeams(t, get, failingRegistry{pinErr: errors.New("boom")}, key)
 	if _, err := run("publish", "--list", p); err == nil || !strings.Contains(err.Error(), "boom") {

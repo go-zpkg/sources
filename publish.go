@@ -73,6 +73,9 @@ func signatureReferrer(payload []byte, kp *sign.Keypair) artifact.Referrer {
 	}
 }
 
+// signingPayload is a seam: the real one cannot fail on a validated source.
+var signingPayload = sign.SimpleSigningPayload
+
 // Publish stores one verified source and signs it.
 //
 // The archive is pushed as a mirror source (tag sha256-<digest>, plus the
@@ -100,7 +103,7 @@ func Publish(reg Registry, kp *sign.Keypair, f *Fetched) (*Published, error) {
 	if _, err := reg.PushSource(Project, f.Archive, s.URL); err != nil {
 		return nil, fmt.Errorf("%s: push source: %w", s.ID(), err)
 	}
-	payload, err := sign.SimpleSigningPayload("pkg:generic/"+s.Name+"@"+s.Version, "sha256:"+s.SHA256)
+	payload, err := signingPayload("pkg:generic/"+s.Name+"@"+s.Version, "sha256:"+s.SHA256)
 	if err != nil {
 		return nil, fmt.Errorf("%s: signing payload: %w", s.ID(), err)
 	}
