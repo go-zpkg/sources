@@ -69,8 +69,15 @@ func TestSourceExt(t *testing.T) {
 	if _, err := (&Source{URL: "https://h/p.tar.bz2"}).Ext(); err == nil {
 		t.Error(".tar.bz2 has no media type")
 	}
-	if _, err := (&Source{URL: "https://h/%zz"}).Ext(); err == nil {
-		t.Error("an unparsable URL")
+	// a guard that is gone would dereference a nil URL: report it as a
+	// failed assertion, not as a crash
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("an unparsable URL crashed Ext: %v", r)
+		}
+	}()
+	if _, err := (&Source{URL: "https://h/%zz"}).Ext(); err == nil || !strings.Contains(err.Error(), "invalid URL escape") {
+		t.Errorf("an unparsable URL must say why: %v", err)
 	}
 }
 
