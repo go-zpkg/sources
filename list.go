@@ -12,6 +12,8 @@ import (
 	"os"
 	"regexp"
 	"strings"
+
+	"github.com/go-zpkg/artifact"
 )
 
 // Source is one declared upstream archive and its detached signature.
@@ -82,12 +84,67 @@ func LoadList(path string) (*List, error) {
 // ID is the stable identifier of a source, "<name>-<version>".
 func (s *Source) ID() string { return s.Name + "-" + s.Version }
 
+// platformSuffix is what the registry client appends to a version tag for the
+// per-platform manifest of a source ("--" + os "source" + "-" + arch "any").
+const platformSuffix = "--source-any"
+
+var (
+	// tagRe is the tag grammar of the OCI distribution spec.
+	tagRe = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$`)
+	// storeTagRe is the shape of the tags the registry client keeps for itself
+	// ("url-<sha256 of the URL>", "sha256-<digest>"): a declared source must
+	// never be able to produce one.
+	storeTagRe = regexp.MustCompile(`^(url|sha256)-[0-9a-f]{64}$`)
+)
+
+// checkTags refuses an ID whose published tags are not legal OCI tags, would
+// land in the store's own tag namespaces, or could shadow the platform tag of
+// another source. It runs in check, so publish cannot fail half way.
+func checkTags(id string) error {
+	if strings.Contains(id, "--") {
+		return fmt.Errorf("%q contains --, which separates a version from its platform in a tag", id)
+	}
+	for _, tag := range []string{id, id + platformSuffix} {
+		if !tagRe.MatchString(tag) {
+			return fmt.Errorf("tag %q is not a legal OCI tag ([a-zA-Z0-9_][a-zA-Z0-9._-]{0,127})", tag)
+		}
+	}
+	// the platform tag ends in "--source-any", so only the version tag can
+	// have the store's shape
+	if storeTagRe.MatchString(id) {
+		return fmt.Errorf("tag %q is in the registry client's own url-/sha256- tag space", id)
+	}
+	return nil
+}
+
+// Ext is the archive extension the artifact is published under, taken from the
+// last element of the URL path: it decides the layer media type.
+func (s *Source) Ext() (string, error) {
+	u, err := url.Parse(s.URL)
+	if err != nil {
+		return "", fmt.Errorf("url %q: %w", s.URL, err)
+	}
+	p := strings.ToLower(u.Path)
+	switch {
+	case strings.HasSuffix(p, ".tar.xz"):
+		return artifact.ExtTarXz, nil
+	case strings.HasSuffix(p, ".tar.gz"), strings.HasSuffix(p, ".tgz"):
+		return artifact.ExtTarGz, nil
+	case strings.HasSuffix(p, ".tar.zst"):
+		return artifact.ExtTarZst, nil
+	}
+	return "", fmt.Errorf("url %q: archive is not .tar.xz, .tar.gz, .tgz or .tar.zst", s.URL)
+}
+
 func (s *Source) validate() error {
 	if !nameRe.MatchString(s.Name) {
 		return fmt.Errorf("name %q is not [a-z0-9][a-z0-9._+-]{0,63}", s.Name)
 	}
 	if !nameRe.MatchString(s.Version) {
 		return fmt.Errorf("version %q is not [a-z0-9][a-z0-9._+-]{0,63}", s.Version)
+	}
+	if err := checkTags(s.ID()); err != nil {
+		return err
 	}
 	for _, f := range []struct{ what, v string }{{"url", s.URL}, {"sig_url", s.SigURL}} {
 		if err := checkHTTPS(f.what, f.v); err != nil {
@@ -101,6 +158,9 @@ func (s *Source) validate() error {
 		if !strings.HasSuffix(m, "/") {
 			return fmt.Errorf("mirror %q must end in /", m)
 		}
+	}
+	if _, err := s.Ext(); err != nil {
+		return err
 	}
 	if err := checkSHA("sha256", s.SHA256); err != nil {
 		return err

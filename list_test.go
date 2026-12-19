@@ -45,6 +45,35 @@ func TestParseListAccepts(t *testing.T) {
 	}
 }
 
+// The longest ID whose derived tag still fits the 128 characters of a tag.
+func TestParseListAcceptsTheLongestTag(t *testing.T) {
+	name, ver := strings.Repeat("a", 58), strings.Repeat("1", 57)
+	if _, err := ParseList(entry(func(s *Source) { s.Name, s.Version = name, ver })); err != nil {
+		t.Fatalf("a %d character tag is legal: %v", len(name+"-"+ver+platformSuffix), err)
+	}
+	if _, err := ParseList(entry(func(s *Source) { s.Name, s.Version = name, ver+"1" })); err == nil {
+		t.Fatal("a 129 character tag is not")
+	}
+}
+
+func TestSourceExt(t *testing.T) {
+	for url, want := range map[string]string{
+		"https://h/p.tar.xz": ".tar.xz", "https://h/p.TAR.GZ": ".tar.gz", "https://h/p.tgz": ".tar.gz",
+		"https://h/p.tar.zst?x=1": ".tar.zst",
+	} {
+		got, err := (&Source{URL: url}).Ext()
+		if err != nil || got != want {
+			t.Errorf("%s: %q, %v", url, got, err)
+		}
+	}
+	if _, err := (&Source{URL: "https://h/p.tar.bz2"}).Ext(); err == nil {
+		t.Error(".tar.bz2 has no media type")
+	}
+	if _, err := (&Source{URL: "https://h/%zz"}).Ext(); err == nil {
+		t.Error("an unparsable URL")
+	}
+}
+
 func TestParseListRefuses(t *testing.T) {
 	long := strings.Repeat("a", 65)
 	for name, tc := range map[string]struct {
@@ -59,6 +88,17 @@ func TestParseListRefuses(t *testing.T) {
 		"bad name":         {entry(func(s *Source) { s.Name = "Auto/conf" }), "name"},
 		"long name":        {entry(func(s *Source) { s.Name = long }), "name"},
 		"bad version":      {entry(func(s *Source) { s.Version = "" }), "version"},
+		"upper version":    {entry(func(s *Source) { s.Version = "2.73A" }), "version"},
+		"slash version":    {entry(func(s *Source) { s.Version = "2/73" }), "version"},
+		"space version":    {entry(func(s *Source) { s.Version = "2 73" }), "version"},
+		"dash version":     {entry(func(s *Source) { s.Version = "-2.73" }), "version"},
+		"long version":     {entry(func(s *Source) { s.Version = long }), "version"},
+		"plus is no tag":   {entry(func(s *Source) { s.Version = "2.73+1" }), "not a legal OCI tag"},
+		"tag too long":     {entry(func(s *Source) { s.Name = strings.Repeat("a", 60); s.Version = strings.Repeat("1", 60) }), "not a legal OCI tag"},
+		"url tag space":    {entry(func(s *Source) { s.Name = "url"; s.Version = goodSHA }), "tag space"},
+		"sha256 tag space": {entry(func(s *Source) { s.Name = "sha256"; s.Version = goodSHA }), "tag space"},
+		"double dash":      {entry(func(s *Source) { s.Version = "1--source-any" }), "--"},
+		"zip archive":      {entry(func(s *Source) { s.URL = "https://ftp.gnu.org/gnu/autoconf/autoconf-2.73.zip" }), "archive is not"},
 		"http url":         {entry(func(s *Source) { s.URL = "http://ftp.gnu.org/x" }), "https URL"},
 		"url credentials":  {entry(func(s *Source) { s.URL = "https://u:p@ftp.gnu.org/x" }), "https URL"},
 		"no host":          {entry(func(s *Source) { s.SigURL = "https:///x" }), "https URL"},

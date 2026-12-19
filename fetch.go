@@ -17,13 +17,23 @@ const (
 	maxSigBytes     = 64 << 10
 )
 
+// fetchFn is a seam: a test reads the bounds FetchSource passes without
+// downloading 512 MiB.
+var fetchFn = Fetch
+
 // Getter opens one URL. It is a seam so tests never touch the network.
 type Getter func(url string) (io.ReadCloser, error)
 
 // HTTPGetter returns a Getter that speaks https only (a redirect to anything
 // else is refused too), accepts only a 200, and gives up after the timeout.
 func HTTPGetter(timeout time.Duration) Getter {
-	return httpGetter(&http.Client{Timeout: timeout, CheckRedirect: HTTPGetterRedirectPolicy()})
+	return httpGetter(httpClient(timeout, nil))
+}
+
+// httpClient is the client HTTPGetter uses; a test passes the transport of its
+// TLS server so the timeout and the redirect policy are exercised as wired.
+func httpClient(timeout time.Duration, rt http.RoundTripper) *http.Client {
+	return &http.Client{Timeout: timeout, Transport: rt, CheckRedirect: HTTPGetterRedirectPolicy()}
 }
 
 // HTTPGetterRedirectPolicy refuses a redirect off https and a fifth hop.
@@ -105,11 +115,11 @@ type Fetched struct {
 
 // FetchSource fetches and checks the archive and its signature.
 func FetchSource(get Getter, s Source) (*Fetched, error) {
-	arch, err := Fetch(get, urls(s.URL, s.Mirrors), s.SHA256, maxArchiveBytes)
+	arch, err := fetchFn(get, urls(s.URL, s.Mirrors), s.SHA256, maxArchiveBytes)
 	if err != nil {
 		return nil, fmt.Errorf("%s: archive: %w", s.ID(), err)
 	}
-	sig, err := Fetch(get, urls(s.SigURL, s.Mirrors), s.SigSHA256, maxSigBytes)
+	sig, err := fetchFn(get, urls(s.SigURL, s.Mirrors), s.SigSHA256, maxSigBytes)
 	if err != nil {
 		return nil, fmt.Errorf("%s: signature: %w", s.ID(), err)
 	}

@@ -4,6 +4,10 @@ Declared upstream source archives for go-zpkg, republished as signed OCI
 artifacts on `ghcr.io/go-zpkg`. The tarballs and signatures are never stored
 in git: `sources.json` holds only the URLs and the digests they must have.
 
+**Status: nothing is published yet.** The signing key `ZPKG_SIGNING_KEY` is
+not set on this repository, so the `publish` job has never run; the text below
+says what it will do, not what it has done.
+
 ## sources.json
 
 A JSON object with a `sources` list. Each source has a `name`, a `version`, the archive `url`
@@ -24,18 +28,34 @@ environment once read. Registry credentials come from `OCI_TOKEN` or
 `OCI_USERNAME` / `OCI_PASSWORD`; `--registry` defaults to
 `oci://ghcr.io/go-zpkg`.
 
-For each source, `publish` pushes the archive (project `sources`, tag
-`<name>-<version>`), pins its URL to the digest (a different digest for a known
-URL is refused), and attaches two referrers: the upstream detached signature
-verbatim (`application/pgp-signature`) and our signature over a simple-signing
-payload for `pkg:generic/<name>@<version>`. It then reads the artifact back.
-Re-publishing an identical source changes nothing.
+For each source, `publish` pushes the archive (project `sources`, tags
+`<name>-<version>` and `<name>-<version>--source-any`) with the layer media
+type of its file name (`.tar.xz`, `.tar.gz`/`.tgz`, `.tar.zst`; any other
+extension is refused), pins its URL to the digest, and attaches two referrers:
+the upstream detached signature verbatim (`application/pgp-signature`) and our
+signature over a simple-signing payload for `pkg:generic/<name>@<version>`. It
+then reads the artifact back.
+
+A published version never moves. A name+version already in the registry with
+another archive digest is refused by name, whatever the URL, and a URL already
+pinned to another digest is refused too. Re-publishing identical bytes changes
+nothing. (The upstream signature of a published version is not compared.)
+
+`check` (run on every pull request) refuses, before anything is published, an
+ID that is not a legal OCI tag: the tags `<name>-<version>` and
+`<name>-<version>--source-any` must match `[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}`
+(so `+` and anything over 128 characters are refused), the ID may not contain
+`--`, and it may not have the shape `url-<64 hex>` or `sha256-<64 hex>`, the
+tags the registry client keeps for itself.
 
 ## Why ghcr.io
 
 The LAN registry is not reachable from GitHub runners, so the CI publishes to
 ghcr.io. CI runs tests and `check` on pull requests; only a push to `main`
-runs `publish`, and only that job has `packages: write` and the key.
+runs `publish`, and only that job has `packages: write` and the key. Publish
+runs are serialised (`concurrency: publish`, never cancelled) and time-limited.
+Actions are pinned by commit SHA. The job has no GitHub `environment:` (no
+required reviewers): that needs a repository setting that is the owner's to make.
 
 ## Provenance of the autoconf-2.73 entry
 

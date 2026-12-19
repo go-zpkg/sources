@@ -30,6 +30,8 @@ type Registry interface {
 	HasSource(project, sha256hex string) (bool, error)
 	PushSource(project string, data []byte, uri string) (ocispec.Descriptor, error)
 	PinnedDigest(project, uri string) (string, error)
+	HasPlatform(project, ver, osn, arch string) (bool, error)
+	ArtifactDigest(project, ver, osn, arch string) (string, error)
 	PushWithReferrers(project, ver, osn, arch string, tarball []byte, ext string, refs []artifact.Referrer) (ocispec.Descriptor, error)
 	Referrers(project string, subject ocispec.Descriptor) ([]ocispec.Descriptor, error)
 }
@@ -84,7 +86,10 @@ var signingPayload = sign.SimpleSigningPayload
 // simple-signing payload committing to the tarball digest.
 //
 // A URL already pinned to another digest is refused: upstream changed what it
-// serves under a fixed name, which a human must look at.
+// serves under a fixed name, which a human must look at. So is a name+version
+// already published with another archive digest, whatever the URL; the same
+// bytes again are a no-op. The upstream signature of a published version is
+// not compared.
 func Publish(reg Registry, kp *sign.Keypair, f *Fetched) (*Published, error) {
 	if kp == nil {
 		return nil, ErrNoKey
@@ -100,6 +105,24 @@ func Publish(reg Registry, kp *sign.Keypair, f *Fetched) (*Published, error) {
 	case err != nil && !errors.Is(err, artifact.ErrSourceAbsent):
 		return nil, fmt.Errorf("%s: reading the URL pin: %w", s.ID(), err)
 	}
+	// A published name+version never moves to other bytes, whatever the URL.
+	has, err := reg.HasPlatform(Project, s.ID(), "source", "any")
+	if err != nil {
+		return nil, fmt.Errorf("%s: reading the published version: %w", s.ID(), err)
+	}
+	if has {
+		have, err := reg.ArtifactDigest(Project, s.ID(), "source", "any")
+		if err != nil {
+			return nil, fmt.Errorf("%s: reading the published digest: %w", s.ID(), err)
+		}
+		if have != "sha256:"+s.SHA256 {
+			return nil, fmt.Errorf("%s: already published with archive %s, the list says sha256:%s: a published version never moves", s.ID(), have, s.SHA256)
+		}
+	}
+	ext, err := s.Ext()
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", s.ID(), err)
+	}
 	if _, err := reg.PushSource(Project, f.Archive, s.URL); err != nil {
 		return nil, fmt.Errorf("%s: push source: %w", s.ID(), err)
 	}
@@ -111,7 +134,7 @@ func Publish(reg Registry, kp *sign.Keypair, f *Fetched) (*Published, error) {
 		{ArtifactType: pgpSignatureType, MediaType: pgpSignatureType, Blob: f.Sig},
 		signatureReferrer(payload, kp),
 	}
-	man, err := reg.PushWithReferrers(Project, s.ID(), "source", "any", f.Archive, artifact.ExtTarXz, refs)
+	man, err := reg.PushWithReferrers(Project, s.ID(), "source", "any", f.Archive, ext, refs)
 	if err != nil {
 		return nil, fmt.Errorf("%s: push artifact: %w", s.ID(), err)
 	}

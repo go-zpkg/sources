@@ -178,6 +178,16 @@ type failingRegistry struct {
 	artifactErr               error
 	has                       bool
 	referrers                 int
+	published                 bool
+	hasPlatErr, digestErr     error
+	digest                    string
+}
+
+func (r failingRegistry) HasPlatform(string, string, string, string) (bool, error) {
+	return r.published, r.hasPlatErr
+}
+func (r failingRegistry) ArtifactDigest(string, string, string, string) (string, error) {
+	return r.digest, r.digestErr
 }
 
 func (r failingRegistry) PinnedDigest(string, string) (string, error) { return "", r.pinErr }
@@ -202,6 +212,9 @@ func TestPublishNamesEachFailure(t *testing.T) {
 		want string
 	}{
 		{"pin unreadable", func(r *failingRegistry) { r.pinErr = boom }, "reading the URL pin"},
+		{"version unreadable", func(r *failingRegistry) { r.hasPlatErr = boom }, "reading the published version"},
+		{"digest unreadable", func(r *failingRegistry) { r.published, r.digestErr = true, boom }, "reading the published digest"},
+		{"version moved", func(r *failingRegistry) { r.published, r.digest = true, "sha256:"+sum([]byte("other")) }, "never moves"},
 		{"push source", func(r *failingRegistry) { r.pushErr = boom }, "push source"},
 		{"push artifact", func(r *failingRegistry) { r.artifactErr = boom }, "push artifact"},
 		{"source missing after push", func(r *failingRegistry) { r.has = false }, "not readable after the push"},
@@ -217,6 +230,86 @@ func TestPublishNamesEachFailure(t *testing.T) {
 	}
 	if _, err := Publish(ok, kp, testFetched("x", "y")); err != nil {
 		t.Fatalf("the all-good fake must publish: %v", err)
+	}
+	// the same bytes already published: a no-op, not a refusal
+	same := ok
+	same.published, same.digest = true, "sha256:"+sum([]byte("x"))
+	if _, err := Publish(same, kp, testFetched("x", "y")); err != nil {
+		t.Fatalf("an identical re-publication must be accepted: %v", err)
+	}
+	// an archive extension the registry has no media type for
+	bad := testFetched("x", "y")
+	bad.Source.URL = "https://ftp.gnu.org/gnu/autoconf/autoconf-2.73.zip"
+	if _, err := Publish(ok, kp, bad); err == nil || !strings.Contains(err.Error(), "archive is not") {
+		t.Errorf("unsupported extension: %v", err)
+	}
+}
+
+// A published name+version must not move to other bytes, even under another URL
+// (so the URL pin cannot catch it), and the refusal must push nothing.
+func TestPublishRefusesAMovedVersion(t *testing.T) {
+	fr, c := newClient(t)
+	kp, _ := sign.Generate()
+	if _, err := Publish(c, kp, testFetched("first", "sig")); err != nil {
+		t.Fatal(err)
+	}
+	puts := fr.putCount()
+	moved := testFetched("second", "sig")
+	moved.Source.URL = "https://mirror.example/autoconf-2.73.tar.xz"
+	if _, err := Publish(c, kp, moved); err == nil || !strings.Contains(err.Error(), "never moves") {
+		t.Fatalf("got %v", err)
+	}
+	if fr.putCount() != puts {
+		t.Fatal("the refusal pushed something")
+	}
+	// the same bytes, even under another URL, are accepted
+	again := testFetched("first", "sig")
+	again.Source.URL = "https://mirror.example/autoconf-2.73.tar.xz"
+	if _, err := Publish(c, kp, again); err != nil {
+		t.Fatalf("identical bytes: %v", err)
+	}
+}
+
+// layerTypes returns the media types of every manifest layer in the registry.
+func layerTypes(fr *fakeRegistry) map[string]bool {
+	fr.mu.Lock()
+	defer fr.mu.Unlock()
+	out := map[string]bool{}
+	for _, body := range fr.manifests {
+		var m ocispec.Manifest
+		if json.Unmarshal(body, &m) != nil || m.Subject != nil {
+			continue
+		}
+		for _, l := range m.Layers {
+			out[l.MediaType] = true
+		}
+	}
+	return out
+}
+
+func TestPublishMediaTypeFollowsTheArchive(t *testing.T) {
+	for url, want := range map[string]string{
+		"https://x.example/p-1.tar.gz":  artifact.MediaLayerGz,
+		"https://x.example/p-1.tgz":     artifact.MediaLayerGz,
+		"https://x.example/p-1.tar.xz":  artifact.MediaLayerXz,
+		"https://x.example/p-1.tar.zst": artifact.MediaLayerZst,
+	} {
+		fr, c := newClient(t)
+		kp, _ := sign.Generate()
+		f := testFetched("bytes", "sig")
+		f.Source.URL = url
+		if _, err := Publish(c, kp, f); err != nil {
+			t.Fatal(url, err)
+		}
+		types := layerTypes(fr)
+		if !types[want] {
+			t.Errorf("%s: no %s layer, got %v", url, want, types)
+		}
+		for _, other := range []string{artifact.MediaLayerGz, artifact.MediaLayerXz, artifact.MediaLayerZst} {
+			if other != want && types[other] {
+				t.Errorf("%s: carries %s", url, other)
+			}
+		}
 	}
 }
 

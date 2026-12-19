@@ -103,6 +103,26 @@ func TestPublishCommand(t *testing.T) {
 	}
 }
 
+func TestPublishCommandDefaultRegistry(t *testing.T) {
+	p, get := writeList(t, "arch", "sig")
+	kp, _ := sign.Generate()
+	var got string
+	withSeams(t, get, failingRegistry{pinErr: artifact.ErrSourceAbsent, has: true, referrers: 2}, func() (*sign.Keypair, error) { return kp, nil })
+	newRegistry = func(base string) (Registry, error) {
+		got = base
+		return failingRegistry{pinErr: artifact.ErrSourceAbsent, has: true, referrers: 2}, nil
+	}
+	if _, err := run("publish", "--list", p); err != nil {
+		t.Fatal(err)
+	}
+	if got != "oci://ghcr.io/go-zpkg" {
+		t.Fatalf("default registry %q", got)
+	}
+	if _, err := run("publish", "--list", p, "--registry", "oci://localhost:5000/x"); err != nil || got != "oci://localhost:5000/x" {
+		t.Fatalf("--registry: %q, %v", got, err)
+	}
+}
+
 func TestPublishCommandStopsOnErrors(t *testing.T) {
 	kp, _ := sign.Generate()
 	key := func() (*sign.Keypair, error) { return kp, nil }
