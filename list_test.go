@@ -1,0 +1,109 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const goodSHA = "9fd672b1c8425fac2fa67fa0477b990987268b90ff36d5f016dae57be0d6b52e"
+
+func entry(mod func(*Source)) []byte {
+	return []byte(`{"sources":[` + srcJSON(mod) + `]}`)
+}
+
+func mustJSON(s Source) string {
+	b, err := json.Marshal(s)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
+func srcJSON(mod func(*Source)) string {
+	s := Source{
+		Name: "autoconf", Version: "2.73",
+		URL: "https://ftp.gnu.org/gnu/autoconf/autoconf-2.73.tar.xz", SHA256: goodSHA,
+		SigURL: "https://ftp.gnu.org/gnu/autoconf/autoconf-2.73.tar.xz.sig", SigSHA256: goodSHA,
+	}
+	if mod != nil {
+		mod(&s)
+	}
+	return mustJSON(s)
+}
+
+func TestParseListAccepts(t *testing.T) {
+	l, err := ParseList(entry(func(s *Source) { s.Mirrors = []string{"https://mirrors.kernel.org/gnu/autoconf/"} }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(l.Sources) != 1 || l.Sources[0].ID() != "autoconf-2.73" {
+		t.Fatalf("got %+v", l)
+	}
+}
+
+func TestParseListRefuses(t *testing.T) {
+	long := strings.Repeat("a", 65)
+	for name, tc := range map[string]struct {
+		data []byte
+		want string
+	}{
+		"empty list":       {[]byte(`{"sources":[]}`), "no source declared"},
+		"not json":         {[]byte(`nope`), "list:"},
+		"unknown field":    {[]byte(`{"sources":[],"x":1}`), "unknown field"},
+		"trailing data":    {append(entry(nil), []byte(` {}`)...), "trailing data"},
+		"too big":          {[]byte(strings.Repeat(" ", maxListBytes+1)), "over the"},
+		"bad name":         {entry(func(s *Source) { s.Name = "Auto/conf" }), "name"},
+		"long name":        {entry(func(s *Source) { s.Name = long }), "name"},
+		"bad version":      {entry(func(s *Source) { s.Version = "" }), "version"},
+		"http url":         {entry(func(s *Source) { s.URL = "http://ftp.gnu.org/x" }), "https URL"},
+		"url credentials":  {entry(func(s *Source) { s.URL = "https://u:p@ftp.gnu.org/x" }), "https URL"},
+		"no host":          {entry(func(s *Source) { s.SigURL = "https:///x" }), "https URL"},
+		"bad mirror":       {entry(func(s *Source) { s.Mirrors = []string{"ftp://m/"} }), "mirror"},
+		"mirror no slash":  {entry(func(s *Source) { s.Mirrors = []string{"https://m/x"} }), "must end in /"},
+		"short sha":        {entry(func(s *Source) { s.SHA256 = "ab" }), "sha256"},
+		"non hex sha":      {entry(func(s *Source) { s.SHA256 = strings.Repeat("z", 64) }), "sha256"},
+		"uppercase sha":    {entry(func(s *Source) { s.SHA256 = strings.ToUpper(goodSHA) }), "lowercase"},
+		"bad sig sha":      {entry(func(s *Source) { s.SigSHA256 = "ab" }), "sig_sha256"},
+		"duplicate source": {[]byte(`{"sources":[` + srcJSON(nil) + `,` + srcJSON(nil) + `]}`), "declared twice"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ParseList(tc.data); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadList(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "s.json")
+	if err := os.WriteFile(p, entry(nil), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadList(p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadList(p + ".missing"); err == nil {
+		t.Fatal("a missing file was read")
+	}
+}
+
+// The committed list must itself be valid.
+func TestCommittedListIsValid(t *testing.T) {
+	l, err := LoadList("sources.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Sources[0].ID() != "autoconf-2.73" {
+		t.Fatalf("first entry is %s", l.Sources[0].ID())
+	}
+}
+
+func TestURLs(t *testing.T) {
+	got := urls("https://a/x/f.tar.xz", []string{"https://m/y/"})
+	if len(got) != 2 || got[0] != "https://a/x/f.tar.xz" || got[1] != "https://m/y/f.tar.xz" {
+		t.Fatalf("got %v", got)
+	}
+}
